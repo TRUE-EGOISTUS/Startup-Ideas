@@ -6,6 +6,7 @@ from pydantic import BaseModel, computed_field
 from typing import Optional
 from datetime import datetime, timedelta
 from uuid import UUID
+from app.schemas.user import PublicUserRead
 
 class TaskCreate(BaseModel):
     title: str
@@ -70,6 +71,7 @@ class TaskResponseOut(BaseModel):
     id: int
     task_id: UUID
     user_id: int
+    user: Optional[PublicUserRead] = None
     user_nickname: Optional[str] = None
     message: Optional[str]
     status: str
@@ -109,6 +111,13 @@ class TaskExecutionOut(BaseModel):
     def created_at_msk(self) -> str:
         msk = self.created_at + timedelta(hours=3)
         return msk.isoformat(timespec='milliseconds')
+
+    class Config:
+        from_attributes = True
+
+class TaskListOut(TaskResponseSchema):
+    author: Optional[PublicUserRead] = None
+    responses: Optional[list[TaskResponseOut]] = None
 
     class Config:
         from_attributes = True
