@@ -11,7 +11,7 @@ from app.auth import get_current_user, get_optional_user
 from app.schemas.task import (
      TaskCreate, TaskResponseSchema, 
      TaskResponseCreate, TaskResponseOut, 
-    TaskCompleteRequest, TaskReviewRequest, OpenSolutionRequest, TaskExecutionOut, TaskDetailOut)
+    TaskCompleteRequest, TaskReviewRequest, OpenSolutionRequest, TaskExecutionOut, TaskDetailOut, TaskListOut)
 from app.notifications import add_notification
 from app.skill_tags import normalize_skill_tags
 
@@ -127,7 +127,7 @@ def create_task(
     db.refresh(task)
     return task
 
-@router.get("/")
+@router.get("/", response_model=list[TaskListOut])
 def get_tasks(
     response: Response,
     db: Session = Depends(get_db),
@@ -401,6 +401,7 @@ def review_task(
     if not execution:
         raise HTTPException(status_code=404, detail="No execution found for this task")
     
+    execution.status = "reviewed"
     execution.rating = review_data.rating
     execution.feedback = review_data.feedback
     

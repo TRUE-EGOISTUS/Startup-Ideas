@@ -694,6 +694,7 @@ def invite_to_project(
         project.roles_specialists = _combined_roles(project.roles_specialists, normalized_role)
     project.roles_needed = _combined_roles(project.roles_specialists, project.roles_companies, project.roles_needed)
     db.add(invite)
+    db.commit()
     add_notification(
         db, user.id, "project_invitation_received", "Приглашение в проект",
         f"Вас пригласили в проект «{project.name}».", f"/projects/{project.id}",
@@ -736,8 +737,8 @@ def accept_project_invite(
     db.add(member)
     invite.status = "accepted"
     add_notification(
-        db, project.created_by, "project_invitation_accepted", "Приглашение принято",
-        f"Приглашение в проект «{invite.project.name}» принято.", f"/projects/{project.id}",
+        db, invite.project.created_by, "project_invitation_accepted", "Приглашение принято",
+        f"Приглашение в проект «{invite.project.name}» принято.", f"/projects/{invite.project.id}",
     )
     db.commit()
     return {"message": "Invitation accepted and you are now a member of the project"}
