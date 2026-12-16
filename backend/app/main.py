@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Depends
+from fastapi.responses import Response
 from app.database import engine, Base
 from app.auth import router as auth_router, get_current_user
 import app.models
@@ -17,6 +18,15 @@ from fastapi.staticfiles import StaticFiles
 
 
 logger = logging.getLogger(__name__)
+
+class PublicStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        normalized_path = "/".join(
+            part for part in path.replace("\\", "/").split("/") if part not in {"", "."}
+        ).casefold()
+        if normalized_path == "uploads/chat" or normalized_path.startswith("uploads/chat/"):
+            return Response(status_code=404)
+        return await super().get_response(path, scope)
 
 
 async def _archive_expired_tasks_periodically() -> None:
@@ -46,7 +56,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Startup Hybrid API", version="1.0.0", lifespan=lifespan)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/static", PublicStaticFiles(directory=STATIC_DIR), name="static")
 
 app.add_middleware(
     CORSMiddleware,

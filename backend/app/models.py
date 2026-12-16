@@ -1,5 +1,4 @@
-from sqlalchemy import Column, Index, Integer, String, Boolean, DateTime, Text, ForeignKey, Float, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, Index, Integer, String, Boolean, DateTime, Text, ForeignKey, Float, Uuid, text
 from datetime import datetime, timezone
 from datetime import timedelta
 from sqlalchemy import Enum as SQLEnum
@@ -81,7 +80,7 @@ class Notification(Base):
 class Task(Base):
     __tablename__ = "tasks"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     display_id = Column(Integer, nullable=False, unique=True, index=True)
     title = Column(String(200), nullable=False)
     description = Column(Text)
@@ -138,7 +137,7 @@ class CompanyProfile(Base):
 class TaskResponseModel(Base):
     __tablename__ = "task_responses"
     id = Column(Integer, primary_key=True)
-    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
+    task_id = Column(Uuid(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     message = Column(Text)
     status = Column(String(20), default="pending")
@@ -154,7 +153,7 @@ class TaskResponseModel(Base):
 class TaskExecution(Base):
     __tablename__ = "task_executions"
     id = Column(Integer, primary_key=True)
-    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
+    task_id = Column(Uuid(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     solution_url = Column(String(500), nullable=True)
     comment = Column(Text, nullable=True)
@@ -173,7 +172,7 @@ class TaskExecution(Base):
 class Message(Base):
     __tablename__ = "messages"
     id = Column(Integer, primary_key=True)
-    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
+    task_id = Column(Uuid(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     text = Column(Text, nullable=False)
     attachment_url = Column(String(500), nullable=True)
@@ -211,7 +210,7 @@ class Message(Base):
 class Idea(Base):
     __tablename__ = "ideas"
     
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     display_id = Column(Integer, nullable=False, unique=True, index=True)
     title = Column(String(200), nullable=False)
     short_description = Column(Text, nullable=False)
@@ -235,7 +234,7 @@ class IdeaResponse(Base):
     __tablename__ = "idea_responses"
 
     id = Column(Integer, primary_key=True)
-    idea_id = Column(UUID(as_uuid=True), ForeignKey("ideas.id"), nullable=False)
+    idea_id = Column(Uuid(as_uuid=True), ForeignKey("ideas.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     message = Column(Text, nullable=True)
     role = Column(String(100), nullable=False) # роль, на которую претендует откликнувшийся (например, "frontend developer", "designer", "project manager")
@@ -252,7 +251,7 @@ class IdeaResponse(Base):
 class Project(Base):
     __tablename__ = "projects"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     display_id = Column(Integer, nullable=False, unique=True, index=True)
     name = Column(String(200), nullable=False )
     description = Column(Text, nullable=True)
@@ -260,7 +259,7 @@ class Project(Base):
     roles_specialists = Column(Text, nullable=True)
     roles_companies = Column(Text, nullable=True)
     tags = Column(Text, nullable=True)
-    idea_id = Column(UUID(as_uuid=True), ForeignKey("ideas.id"), nullable=True)
+    idea_id = Column(Uuid(as_uuid=True), ForeignKey("ideas.id"), nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -278,7 +277,7 @@ class ProjectMember(Base):
     __tablename__ = "project_members"
 
     id = Column(Integer, primary_key=True)
-    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False)
+    project_id = Column(Uuid(as_uuid=True), ForeignKey("projects.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     role = Column(String(100), nullable=True)
     joined_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -298,7 +297,7 @@ class ProjectInvite(Base):
     __tablename__ = "project_invites"
 
     id = Column(Integer, primary_key=True)
-    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False)
+    project_id = Column(Uuid(as_uuid=True), ForeignKey("projects.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     invited_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     role = Column(String(100), nullable=True)
@@ -320,7 +319,7 @@ class ProjectInvite(Base):
 class ProjectMessage(Base):
     __tablename__ = "project_messages"
     id = Column(Integer, primary_key=True)
-    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False)
+    project_id = Column(Uuid(as_uuid=True), ForeignKey("projects.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     text = Column(Text, nullable=False)
     attachment_url = Column(String(500), nullable=True)
