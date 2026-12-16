@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Index, Integer, String, Boolean, DateTime, Text, ForeignKey, Float
+from sqlalchemy import Column, Index, Integer, String, Boolean, DateTime, Text, ForeignKey, Float, text
 from sqlalchemy.dialects.postgresql import UUID
 from datetime import datetime, timezone
 from datetime import timedelta
@@ -24,7 +24,7 @@ class User(Base):
     email = Column(String(100), unique=True, index=True, nullable=False)
     hashed_password = Column(String(1024), nullable=False)
     is_active = Column(Boolean, default=True)
-    is_superuser = Column(Boolean, default=False)
+    is_superuser = Column(Boolean, default=False, nullable=False)
     is_verified = Column(Boolean, default=False)
     token_version = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))   # исправлено
@@ -34,6 +34,17 @@ class User(Base):
     verification_rejection_reason = Column(Text, nullable=True)
     can_moderate_companies = Column(Boolean, nullable=False, default=False)
     username = Column(String(100), unique=True, nullable=False)
+    pending_email = Column(String(100), unique=True, index=True, nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_users_single_superuser",
+            "is_superuser",
+            unique=True,
+            postgresql_where=text("is_superuser IS TRUE"),
+            sqlite_where=text("is_superuser = 1"),
+        ),
+    )
 
     # связи
     specialist_profile = relationship("SpecialistProfile", back_populates="user", uselist=False)

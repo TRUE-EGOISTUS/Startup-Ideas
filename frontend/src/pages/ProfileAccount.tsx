@@ -20,7 +20,12 @@ export function ProfileAccountPage() {
   const onUpdateMe = async (values: { email?: string; username?: string }) => {
     try {
       await api.put("/users/me", values);
-      message.success("Профиль обновлен");
+      const emailChangeRequested = values.email && values.email !== user?.email;
+      message.success(
+        emailChangeRequested
+          ? "Ссылка для смены почты отправлена на новый адрес"
+          : "Профиль обновлен"
+      );
       loadMe();
     } catch {
       message.error("Не удалось обновить профиль");

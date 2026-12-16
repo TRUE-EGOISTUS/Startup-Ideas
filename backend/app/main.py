@@ -1,8 +1,13 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI, Depends
 from app.database import engine, Base
 from app.auth import router as auth_router, get_current_user
 import app.models
-from app.tasks import router as tasks_router
+from app.tasks import archive_expired_open_tasks, router as tasks_router
 from app.users import router as users_router
 from fastapi.middleware.cors import CORSMiddleware
 from app.chat import router as chat_router, project_router
@@ -11,10 +16,37 @@ from app.notifications import router as notifications_router
 from fastapi.staticfiles import StaticFiles
 
 
-app = FastAPI(title="Startup Hybrid API", version="1.0.0")
+logger = logging.getLogger(__name__)
 
-# Serve static files
-app.mount("/static", StaticFiles(directory="static"), name="static")
+
+async def _archive_expired_tasks_periodically() -> None:
+    while True:
+        try:
+            closed_count = await asyncio.to_thread(archive_expired_open_tasks)
+            if closed_count:
+                logger.info("Archived %s expired open task(s)", closed_count)
+        except Exception:
+            logger.exception("Could not archive expired open tasks")
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    cleanup_task = asyncio.create_task(_archive_expired_tasks_periodically())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="Startup Hybrid API", version="1.0.0", lifespan=lifespan)
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 app.add_middleware(
     CORSMiddleware,

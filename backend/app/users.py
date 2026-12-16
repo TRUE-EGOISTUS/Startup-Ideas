@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Response
-from pydantic import EmailStr
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from app.database import get_db
 from app.models import (
     User, UserRole, VerificationStatus, CompanyProfile, SpecialistProfile,
@@ -11,10 +12,9 @@ from app.auth import (
     get_current_user,
     verify_password,
     get_password_hash,
-    create_access_token,
-    create_refresh_token,
+    create_email_change_token,
+    send_verification_email,
 )
-from app.config import settings
 from app.schemas.user import (
     UserRead, UserUpdate, ChangePasswordRequest,
     SpecialistProfileRead, CompanyProfileRead, 
@@ -28,8 +28,15 @@ import hashlib
 import secrets
 import os
 import uuid
+import smtplib
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+class ModeratorInvitationAccept(BaseModel):
+    username: str = Field(min_length=3, max_length=100)
+    password: str = Field(min_length=8)
+
 
 def require_superuser(current_user: User = Depends(get_current_user)) -> User:
     if not (current_user.is_superuser or current_user.can_moderate_companies):
@@ -207,9 +214,8 @@ def revoke_moderator(
 
 @router.post("/accept-moderator-invitation", response_model=UserRead)
 def accept_moderator_invitation(
+    credentials: ModeratorInvitationAccept,
     token: str,
-    username: str = Query(..., min_length=3, max_length=100),
-    password: str = Query(..., min_length=8),
     db: Session = Depends(get_db),
 ):
     invitation = db.query(ModeratorInvitation).filter(
@@ -221,13 +227,13 @@ def accept_moderator_invitation(
         raise HTTPException(status_code=400, detail="Invitation is invalid or expired")
     if db.query(User).filter(User.email == invitation.email).first():
         raise HTTPException(status_code=400, detail="Email is already registered")
-    if db.query(User).filter(User.username == username).first():
+    if db.query(User).filter(User.username == credentials.username).first():
         raise HTTPException(status_code=400, detail="Username already taken")
 
     user = User(
         email=invitation.email,
-        username=username,
-        hashed_password=get_password_hash(password),
+        username=credentials.username,
+        hashed_password=get_password_hash(credentials.password),
         role=UserRole.SPECIALIST,
         is_verified=True,
         is_active=True,
@@ -469,41 +475,42 @@ def unblock_account(
 @router.put("/me", response_model=UserRead)
 def update_me(
     user_data: UserUpdate,
-    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    email_changed = False
+    email_change_requested = False
     if user_data.email is not None:
-        existing = db.query(User).filter(User.email == user_data.email, User.id != current_user.id).first()
-        if existing:
-            raise HTTPException(status_code=400, detail="Email already in use")
-        email_changed = user_data.email != current_user.email
-        current_user.email = user_data.email
+        if user_data.email != current_user.email:
+            existing = db.query(User).filter(
+                User.id != current_user.id,
+                or_(
+                    User.email == user_data.email,
+                    User.pending_email == user_data.email,
+                ),
+            ).first()
+            if existing:
+                raise HTTPException(status_code=400, detail="Email already in use")
+            current_user.pending_email = user_data.email
+            email_change_requested = True
     if user_data.username is not None:
         existing = db.query(User).filter(User.username == user_data.username, User.id != current_user.id).first()
         if existing:
             raise HTTPException(status_code=400, detail="Username already taken")
         current_user.username = user_data.username
-    db.commit()
-    if email_changed:
-        token_data = {"sub": current_user.email, "token_version": current_user.token_version}
-        response.set_cookie(
-            key="access_token",
-            value=create_access_token(token_data),
-            httponly=True,
-            max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-            samesite="lax",
-            secure=settings.COOKIE_SECURE,
-        )
-        response.set_cookie(
-            key="refresh_token",
-            value=create_refresh_token(token_data),
-            httponly=True,
-            max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-            samesite="lax",
-            secure=settings.COOKIE_SECURE,
-        )
+    try:
+        if email_change_requested:
+            token = create_email_change_token(current_user.id, str(user_data.email))
+            send_verification_email(str(user_data.email), token)
+        db.commit()
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail=str(exc))
+    except (OSError, smtplib.SMTPException):
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Could not send email verification")
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Email or username already in use")
     return current_user
 
 @router.get("/me/profile", response_model=SpecialistProfileRead | CompanyProfileRead)

@@ -197,6 +197,10 @@ def get_idea(
     idea = db.query(Idea).filter(Idea.id == idea_id).first()
     if not idea:
         raise HTTPException(status_code=404, detail="Idea not found")
+    if idea.status == "paused" and (
+        current_user is None or idea.author_id != current_user.id
+    ):
+        raise HTTPException(status_code=404, detail="Idea not found")
     item = IdeaResponseSchema.model_validate(idea)
     item.responses_count = _count_responses(idea_id, db)
     item.team_count = _count_team_members(idea_id, db)

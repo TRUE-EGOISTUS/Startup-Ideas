@@ -14,6 +14,7 @@ export type Task = {
   difficulty?: string | null;
   assigned_to_id?: number | null;
   current_executor_deadline?: string | null;
+  responses_count?: number;
   responses?: TaskResponse[];
   executions?: TaskExecution[];
 };

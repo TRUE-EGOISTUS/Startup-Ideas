@@ -118,12 +118,14 @@ class TaskExecutionOut(BaseModel):
 class TaskListOut(TaskResponseSchema):
     author: Optional[PublicUserRead] = None
     responses: Optional[list[TaskResponseOut]] = None
+    responses_count: int = 0
 
     class Config:
         from_attributes = True
 
 class TaskDetailOut(TaskResponseSchema):
     responses: Optional[list[TaskResponseOut]] = None
+    responses_count: int = 0
     executions: Optional[list[TaskExecutionOut]] = None
 
     class Config:
