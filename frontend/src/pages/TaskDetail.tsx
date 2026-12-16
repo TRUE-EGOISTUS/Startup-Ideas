@@ -157,7 +157,7 @@ export function TaskDetailPage() {
     if (!taskId) return;
     try {
       await api.put(`/tasks/${taskId}/close`);
-      message.success("Задача закрыта и удалена");
+      message.success("Задача закрыта; история сохранена");
       navigate("/tasks");
     } catch {
       message.error("Не удалось закрыть задачу");
@@ -171,7 +171,7 @@ export function TaskDetailPage() {
       centered: true,
       content: (
         <div>
-          <p style={{ marginBottom: 8 }}>Это действие необратимо. При закрытии задачи будут удалены:</p>
+          <p style={{ marginBottom: 8 }}>Задача перестанет принимать отклики и решения. История останется доступна:</p>
           <div
             style={{
               backgroundColor: "var(--app-surface-soft)",
@@ -189,9 +189,8 @@ export function TaskDetailPage() {
                 color: "var(--app-ink)",
               }}
             >
-              <li>сама задача;</li>
-              <li>все отклики специалистов на неё;</li>
-              <li>все сданные решения и история их проверки;</li>
+              <li>отклики специалистов;</li>
+              <li>сданные решения и история их проверки;</li>
               <li>переписка по задаче.</li>
             </ul>
           </div>
@@ -228,6 +227,7 @@ export function TaskDetailPage() {
                 {task.status}
               </Tag>
             </Descriptions.Item>
+            <Descriptions.Item label="Откликов">{task.responses_count ?? 0}</Descriptions.Item>
             <Descriptions.Item label="Режим">{task.execution_mode || "classic"}</Descriptions.Item>
             <Descriptions.Item label="Награда">{task.reward ?? "-"}</Descriptions.Item>
             <Descriptions.Item label="Сложность">{task.difficulty || "-"}</Descriptions.Item>

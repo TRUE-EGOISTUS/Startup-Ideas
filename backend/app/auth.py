@@ -57,6 +57,38 @@ def create_email_verification_token(email: str) -> str:
         algorithm=settings.ALGORITHM,
     )
 
+def create_email_change_token(user_id: int, email: str) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(hours=24)
+    return jwt.encode(
+        {
+            "sub": str(user_id),
+            "email": email,
+            "type": "email_change",
+            "exp": expire,
+        },
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+
+def _set_auth_cookies(response: Response, user: User) -> None:
+    token_data = {"sub": user.email, "token_version": user.token_version}
+    response.set_cookie(
+        key="access_token",
+        value=create_access_token(data=token_data),
+        httponly=True,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        samesite="lax",
+        secure=settings.COOKIE_SECURE,
+    )
+    response.set_cookie(
+        key="refresh_token",
+        value=create_refresh_token(data=token_data),
+        httponly=True,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        samesite="lax",
+        secure=settings.COOKIE_SECURE,
+    )
+
 def send_verification_email(email: str, token: str) -> None:
     if not all((settings.SMTP_HOST, settings.SMTP_FROM_EMAIL)):
         raise RuntimeError("Email verification is not configured")
@@ -199,26 +231,56 @@ def register(
     return new_user
 
 @router.get("/verify-email")
-def verify_email(token: str, db: Session = Depends(get_db)):
+def verify_email(
+    token: str,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        email = payload.get("sub")
-        if email is None or payload.get("type") != "email_verification":
-            raise HTTPException(status_code=400, detail="Invalid verification token")
     except ExpiredSignatureError:
         raise HTTPException(status_code=400, detail="Verification link expired")
     except JWTError:
         raise HTTPException(status_code=400, detail="Invalid verification token")
 
-    user = db.query(User).filter(User.email == email).first()
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
-    if user.is_verified:
-        return {"message": "Email already verified"}
+    token_type = payload.get("type")
+    if token_type == "email_verification":
+        email = payload.get("sub")
+        if not isinstance(email, str):
+            raise HTTPException(status_code=400, detail="Invalid verification token")
+        user = db.query(User).filter(User.email == email).first()
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        if user.is_verified:
+            return {"message": "Email already verified"}
 
-    user.is_verified = True
-    db.commit()
-    return {"message": "Email verified successfully"}
+        user.is_verified = True
+        db.commit()
+        return {"message": "Email verified successfully"}
+
+    if token_type != "email_change":
+        raise HTTPException(status_code=400, detail="Invalid verification token")
+
+    user_id = payload.get("sub")
+    email = payload.get("email")
+    if not isinstance(user_id, str) or not user_id.isdigit() or not isinstance(email, str):
+        raise HTTPException(status_code=400, detail="Invalid verification token")
+    user = db.query(User).filter(User.id == int(user_id)).first()
+    if user is None or user.pending_email != email:
+        raise HTTPException(status_code=400, detail="Email change request is invalid or expired")
+    if db.query(User.id).filter(User.email == email, User.id != user.id).first():
+        raise HTTPException(status_code=409, detail="Email address is already in use")
+
+    user.email = email
+    user.pending_email = None
+    user.token_version += 1
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email address is already in use")
+    _set_auth_cookies(response, user)
+    return {"message": "Email updated successfully"}
 
 @router.post("/login")
 def login(
@@ -239,26 +301,7 @@ def login(
     if not user.is_verified:
         raise HTTPException(status_code=403, detail="Please verify your email before logging in")
     
-    token_data = {"sub": user.email, "token_version": user.token_version}
-    access_token = create_access_token(data=token_data)
-    refresh_token = create_refresh_token(data=token_data)
-
-    response.set_cookie(
-        key="access_token",
-        value=access_token,
-        httponly=True,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        samesite="lax",
-        secure=settings.COOKIE_SECURE,
-    )
-    response.set_cookie(
-        key="refresh_token",
-        value=refresh_token,
-        httponly=True,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-        samesite="lax",
-        secure=settings.COOKIE_SECURE,
-    )
+    _set_auth_cookies(response, user)
     return {"message": "Logged in successfully"}
 
 @router.post("/refresh")

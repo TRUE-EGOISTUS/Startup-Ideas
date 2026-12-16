@@ -2,11 +2,11 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session, selectinload
 from typing import Optional
 from sqlalchemy import or_
-from app.database import get_db
+from app.database import get_db, SessionLocal
 from app.models import (
     User, Task,
     UserRole, VerificationStatus, TaskResponseModel,
-    TaskExecution, Message )
+    TaskExecution )
 from app.auth import get_current_user, get_optional_user
 from app.schemas.task import (
      TaskCreate, TaskResponseSchema, 
@@ -21,18 +21,93 @@ from datetime import datetime, timezone, timedelta
 from uuid import UUID
 from sqlalchemy import func
 
+def _utcnow_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def _refresh_task_display_ids(db: Session) -> None:
     """Keep the visible task numbers contiguous in creation order."""
     tasks = db.query(Task).order_by(Task.created_at.asc(), Task.id.asc()).all()
     for display_id, task in enumerate(tasks, start=1):
         task.display_id = display_id
 
-def _delete_task_tree(task: Task, db: Session) -> None:
-    """Remove a closed task and all records that depend on it."""
-    db.query(TaskResponseModel).filter(TaskResponseModel.task_id == task.id).delete(synchronize_session=False)
-    db.query(TaskExecution).filter(TaskExecution.task_id == task.id).delete(synchronize_session=False)
-    db.query(Message).filter(Message.task_id == task.id).delete(synchronize_session=False)
-    db.delete(task)
+
+def _open_solution_counts(db: Session, task_ids: list[UUID]) -> dict[UUID, int]:
+    if not task_ids:
+        return {}
+    rows = (
+        db.query(TaskExecution.task_id, func.count(TaskExecution.id))
+        .filter(TaskExecution.task_id.in_(task_ids))
+        .group_by(TaskExecution.task_id)
+        .all()
+    )
+    return dict(rows)
+
+
+def _task_response_count(task: Task, open_solution_counts: dict[UUID, int]) -> int:
+    if task.execution_mode == "open":
+        return open_solution_counts.get(task.id, 0)
+    return len(task.responses)
+
+
+def archive_expired_open_tasks() -> int:
+    """Close expired open tasks after all submitted solutions have been reviewed."""
+    db = SessionLocal()
+    try:
+        now = _utcnow_naive()
+        tasks = (
+            db.query(Task)
+            .filter(
+                Task.execution_mode == "open",
+                Task.status.in_(("open", "reviewing")),
+                Task.deadline.isnot(None),
+                Task.deadline <= now,
+            )
+            .order_by(Task.deadline.asc())
+            .with_for_update(skip_locked=True)
+            .limit(100)
+            .all()
+        )
+        closed_count = 0
+        for task in tasks:
+            has_unreviewed_solution = db.query(TaskExecution.id).filter(
+                TaskExecution.task_id == task.id,
+                TaskExecution.status.in_(("pending", "submitted")),
+            ).first()
+            if has_unreviewed_solution is None:
+                task.status = "closed"
+                closed_count += 1
+            else:
+                task.status = "reviewing"
+        db.commit()
+        return closed_count
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def _close_expired_task_if_reviewed(task: Task, db: Session) -> bool:
+    now = _utcnow_naive()
+    if (
+        task.execution_mode != "open"
+        or task.deadline is None
+        or task.deadline > now
+    ):
+        return False
+
+    db.flush()
+    has_unreviewed_solution = db.query(TaskExecution.id).filter(
+        TaskExecution.task_id == task.id,
+        TaskExecution.status.in_(("pending", "submitted")),
+    ).first()
+    if has_unreviewed_solution is not None:
+        task.status = "reviewing"
+        return False
+
+    task.status = "closed"
+    return True
 
 def _handle_executor_deadline(task: Task, db: Session) -> bool:
     """
@@ -42,7 +117,7 @@ def _handle_executor_deadline(task: Task, db: Session) -> bool:
     if (task.execution_mode == "classic" and 
         task.status == "in_progress" and
         task.current_executor_deadline is not None and 
-        datetime.utcnow() > task.current_executor_deadline):
+        _utcnow_naive() > task.current_executor_deadline):
 
         # Создаём запись о провале
         execution = TaskExecution( 
@@ -176,7 +251,16 @@ def get_tasks(
         selectinload(Task.responses).selectinload(TaskResponseModel.user)
     ).offset(skip).limit(limit).all()
     response.headers["X-Total-Count"] = str(total)
-    return tasks
+    open_task_ids = [task.id for task in tasks if task.execution_mode == "open"]
+    open_solution_counts = _open_solution_counts(db, open_task_ids)
+    result = []
+    for task in tasks:
+        item = TaskListOut.model_validate(task)
+        item.responses_count = _task_response_count(task, open_solution_counts)
+        if current_user is None or current_user.id != task.author_id:
+            item.responses = []
+        result.append(item)
+    return result
 
 @router.get("/{task_id}", response_model=TaskDetailOut)
 def get_task(
@@ -208,7 +292,15 @@ def get_task(
     elif not current_user:
         task.executions = []
 
-    return task
+    item = TaskDetailOut.model_validate(task)
+    open_solution_counts = _open_solution_counts(
+        db,
+        [task.id] if task.execution_mode == "open" else [],
+    )
+    item.responses_count = _task_response_count(task, open_solution_counts)
+    if current_user is None or current_user.id != task.author_id:
+        item.responses = []
+    return item
 
 @router.post("/{task_id}/responses", response_model=TaskResponseOut)
 def create_response(
@@ -255,7 +347,10 @@ def accept_response(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    task = db.query(Task).filter(Task.id == task_id, Task.author_id == current_user.id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id,
+        Task.author_id == current_user.id
+    ).with_for_update().first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found or not owned by you")
     
@@ -296,7 +391,7 @@ def accept_response(
     
     # Устанавливаем персональный дедлайн для исполнителя, если это классическая задача
     if task.execution_mode == "classic" and task.executor_deadline_minutes:
-        task.current_executor_deadline = datetime.utcnow() + timedelta(minutes=task.executor_deadline_minutes)
+        task.current_executor_deadline = _utcnow_naive() + timedelta(minutes=task.executor_deadline_minutes)
     
     db.commit()
     return {"message": "Executor selected, task in progress"}
@@ -308,7 +403,10 @@ def reject_response(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    task = db.query(Task).filter(Task.id == task_id, Task.author_id == current_user.id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id,
+        Task.author_id == current_user.id
+    ).with_for_update().first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found or not owned by you")
     if task.execution_mode != "classic":
@@ -404,6 +502,7 @@ def review_task(
     execution.status = "reviewed"
     execution.rating = review_data.rating
     execution.feedback = review_data.feedback
+    db.flush()
     
     # В классическом режиме после оценки задача снова открыта для откликов
     task.status = "open"
@@ -493,14 +592,14 @@ def submit_open_solution(
     if current_user.role != UserRole.SPECIALIST:
         raise HTTPException(status_code=403, detail="Only specialists can submit solutions")
     
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
     if not task: 
         raise HTTPException(status_code=404, detail="Task not found")
     if task.execution_mode != "open":
         raise HTTPException(status_code=400, detail="Task is not in open execution mode")
     
     # Проверка дедлайна для открытых задач
-    now_utc = datetime.utcnow()
+    now_utc = _utcnow_naive()
     if task.deadline and now_utc > task.deadline:
         # Если дедлайн прошёл, переводим задачу в reviewing и запрещаем новые решения
         if task.status == "open":
@@ -561,7 +660,10 @@ def accept_solution(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    task = db.query(Task).filter(Task.id == task_id, Task.author_id == current_user.id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id,
+        Task.author_id == current_user.id
+    ).with_for_update().first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found or not owned by you")
     if task.execution_mode != "open":
@@ -570,7 +672,7 @@ def accept_solution(
         raise HTTPException(status_code=400, detail="Task is not open for accepting solutions")
 
     # Если дедлайн прошёл, а задача ещё open, переводим её в reviewing
-    now_utc = datetime.utcnow()
+    now_utc = _utcnow_naive()
     if task.deadline and now_utc > task.deadline and task.status == "open":
         task.status = "reviewing"
         
@@ -596,14 +698,7 @@ def accept_solution(
         f"/tasks/{task.id}",
     )
     
-    # Не отклоняем остальные решения автоматически
-    # Проверяем, остались ли ещё pending решения
-    pending_count = db.query(TaskExecution).filter(
-        TaskExecution.task_id == task_id,
-        TaskExecution.status == "pending"
-    ).count()
-    # Если решений нет, закрываем задачу
-    should_delete_task = pending_count == 0
+    db.flush()
 
     # Обновляем рейтинг исполнителя (среднее арифметическое)   
     specialist = execution.user
@@ -619,8 +714,7 @@ def accept_solution(
         else:
             specialist.specialist_profile.rating = rating
 
-    if should_delete_task:
-        _delete_task_tree(task, db)
+    _close_expired_task_if_reviewed(task, db)
 
     db.commit()
     return {"message": "Solution accepted and rated"}
@@ -636,7 +730,7 @@ def reject_solution(
     task = db.query(Task).filter(
         Task.id == task_id,
         Task.author_id == current_user.id
-    ).first()
+    ).with_for_update().first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found or not owned by you")
     if task.execution_mode != "open":
@@ -659,16 +753,8 @@ def reject_solution(
         f"Ваше решение по задаче «{task.title}» отклонено.", f"/tasks/{task.id}",
     )
 
-    # Проверяем, остались ли ещё pending решения
-    pending_count = db.query(TaskExecution).filter(
-        TaskExecution.task_id == task_id,
-        TaskExecution.status == "pending"
-    ).count()
-    if pending_count == 0:
-        _delete_task_tree(task, db)
+    _close_expired_task_if_reviewed(task, db)
 
-    db.commit()
-    _refresh_task_display_ids(db)
     db.commit()
     return {"message": "Solution rejected", "task_status": task.status}
 
@@ -682,7 +768,7 @@ def reject_all_solutions(
     task = db.query(Task).filter(
         Task.id == task_id,
         Task.author_id == current_user.id
-    ).first()
+    ).with_for_update().first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found or not owned by you")
     if task.execution_mode != "open":
@@ -702,16 +788,16 @@ def reject_all_solutions(
         solution.status = "rejected"
         solution.feedback = "Решение отклонено автором задачи"
 
+    db.flush()
     if close_task:
-        _delete_task_tree(task, db)
-        db.commit()
-        _refresh_task_display_ids(db)
+        task.status = "closed"
         db.commit()
         return {
-            "message": f"Rejected {len(pending_solutions)} solution(s); task deleted",
+            "message": f"Rejected {len(pending_solutions)} solution(s); task history retained",
             "task_status": "closed"
         }
 
+    _close_expired_task_if_reviewed(task, db)
     db.commit()
     return {
         "message": f"Rejected {len(pending_solutions)} solution(s)",
@@ -724,7 +810,10 @@ def close_task(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    task = db.query(Task).filter(Task.id == task_id, Task.author_id == current_user.id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id,
+        Task.author_id == current_user.id
+    ).with_for_update().first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found or not owned by you")
     if task.status == "closed":
@@ -743,8 +832,6 @@ def close_task(
             TaskExecution.status == "pending"
         ).update({"status": "rejected"}, synchronize_session=False)
     
-    _delete_task_tree(task, db)
+    task.status = "closed"
     db.commit()
-    _refresh_task_display_ids(db)
-    db.commit()
-    return {"message": "Task closed and deleted"}
+    return {"message": "Task closed; history retained"}

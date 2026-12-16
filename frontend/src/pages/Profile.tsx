@@ -107,7 +107,12 @@ export function ProfilePage() {
     try {
       await api.put("/users/me", values);
       await loadMe();
-      message.success("Данные аккаунта сохранены");
+      const emailChangeRequested = values.email !== user?.email;
+      message.success(
+        emailChangeRequested
+          ? "Ссылка для смены почты отправлена на новый адрес"
+          : "Данные аккаунта сохранены"
+      );
     } catch {
       message.error("Не удалось сохранить данные аккаунта");
     }

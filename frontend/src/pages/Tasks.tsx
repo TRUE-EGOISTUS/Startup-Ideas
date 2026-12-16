@@ -180,6 +180,12 @@ export function TasksPage() {
               title: "Награда",
               dataIndex: "reward",
               render: (value?: number | null) => (value ? `${value} ₽` : "-")
+            },
+            {
+              title: "Отклики",
+              dataIndex: "responses_count",
+              width: 100,
+              render: (value?: number) => value ?? 0
             }
           ]}
           pagination={{ pageSize: 10 }}
