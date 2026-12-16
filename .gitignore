@@ -38,6 +38,11 @@ pnpm-debug.log*
 # User-uploaded files
 /static/uploads/*
 /backend/static/uploads/*
+/backend/private_uploads/
+/.coverage
+/backend/.coverage
+/backend/htmlcov/
+/frontend/coverage/
 !/static/uploads/.gitkeep
 !/backend/static/uploads/.gitkeep
 

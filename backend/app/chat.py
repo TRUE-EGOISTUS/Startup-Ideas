@@ -1,5 +1,6 @@
 from uuid import UUID
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 from app.database import get_db, SessionLocal
@@ -17,16 +18,22 @@ import os
 import uuid
 import ntpath
 import zipfile
+from pathlib import Path
 
 router = APIRouter(prefix="/tasks/{task_id}/messages", tags=["chat"])
 project_router = APIRouter(prefix="/projects", tags=["project-chat"])
 task_chat_connections: dict[UUID, set[WebSocket]] = {}
+CHAT_ATTACHMENT_DIR = Path(__file__).resolve().parent.parent / "private_uploads" / "chat"
+LEGACY_CHAT_ATTACHMENT_DIR = Path(__file__).resolve().parent.parent / "static" / "uploads" / "chat"
 
 
 def _serialize_message(msg: Message) -> dict[str, Any]:
     """Сериализуем ORM-объект Message в dict с правильными ReactionSummary."""
     result = msg.__dict__.copy()
     result["reactions"] = _build_reaction_summaries(msg.reactions)
+    result["attachment_url"] = _task_attachment_url(msg)
+    result["sender_name"] = msg.sender_name
+    result["sender_avatar_url"] = msg.sender_avatar_url
     result.pop("_sa_instance_state", None)
     return result
 
@@ -35,6 +42,9 @@ def _serialize_project_message(msg: ProjectMessage) -> dict[str, Any]:
     """Сериализуем ORM-объект ProjectMessage в dict с правильными ReactionSummary."""
     result = msg.__dict__.copy()
     result["reactions"] = _build_reaction_summaries(msg.reactions)
+    result["attachment_url"] = _project_attachment_url(msg)
+    result["sender_name"] = msg.sender_name
+    result["sender_avatar_url"] = msg.sender_avatar_url
     result.pop("_sa_instance_state", None)
     return result
 project_chat_connections: dict[UUID, set[WebSocket]] = {}
@@ -45,9 +55,39 @@ def _message_metadata(message) -> dict:
         "reply_to_id": message.reply_to_id,
         "system_type": message.system_type,
         "read_at": message.read_at.isoformat() if message.read_at else None,
-        "attachment_url": message.attachment_url,
+        "attachment_url": _task_attachment_url(message),
         "attachment_name": message.attachment_name,
     }
+
+def _task_attachment_url(message) -> str | None:
+    if not message.attachment_url:
+        return None
+    return f"/tasks/{message.task_id}/messages/{message.id}/attachment"
+
+def _project_attachment_url(message) -> str | None:
+    if not message.attachment_url:
+        return None
+    return f"/projects/{message.project_id}/messages/{message.id}/attachment"
+
+def _resolve_chat_attachment_path(attachment_url: str) -> Path | None:
+    filename = ntpath.basename(attachment_url.replace("/", "\\"))
+    if not filename or filename in {".", ".."}:
+        return None
+    for directory in (CHAT_ATTACHMENT_DIR, LEGACY_CHAT_ATTACHMENT_DIR):
+        path = directory / filename
+        if path.is_file():
+            return path
+    return None
+
+def _chat_attachment_response(message):
+    path = _resolve_chat_attachment_path(message.attachment_url or "")
+    if path is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return FileResponse(
+        path,
+        filename=message.attachment_name or path.name,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 def _build_reaction_summaries(reactions) -> list[ReactionSummary]:
     if not reactions:
@@ -66,7 +106,7 @@ def _project_message_metadata(message) -> dict:
         "reply_to_id": message.reply_to_id,
         "system_type": message.system_type,
         "read_at": message.read_at.isoformat() if message.read_at else None,
-        "attachment_url": message.attachment_url,
+        "attachment_url": _project_attachment_url(message),
         "attachment_name": message.attachment_name,
         "channel": message.channel,
     }
@@ -385,6 +425,7 @@ def get_messages(
     for msg in messages:
         msg_dict = msg.__dict__.copy()
         msg_dict["reactions"] = _build_reaction_summaries(msg.reactions)
+        msg_dict["attachment_url"] = _task_attachment_url(msg)
         # Достаём @property, которых нет в __dict__
         msg_dict["sender_name"] = msg.sender_name
         msg_dict["sender_avatar_url"] = msg.sender_avatar_url
@@ -860,6 +901,7 @@ def get_project_messages(
     for msg in messages:
         msg_dict = msg.__dict__.copy()
         msg_dict["reactions"] = _build_reaction_summaries(msg.reactions)
+        msg_dict["attachment_url"] = _project_attachment_url(msg)
         # Достаём @property, которых нет в __dict__
         msg_dict["sender_name"] = msg.sender_name
         msg_dict["sender_avatar_url"] = msg.sender_avatar_url
@@ -946,11 +988,11 @@ async def _store_chat_attachment(file: UploadFile) -> tuple[str, str]:
     """Stream to a temporary file, enforce size, validate signature, then atomically store."""
     safe_name = _validate_filename(file.filename or "")
     ext = safe_name.rsplit(".", 1)[-1].lower()
-    directory = os.path.abspath("static/uploads/chat")
-    os.makedirs(directory, exist_ok=True)
+    directory = CHAT_ATTACHMENT_DIR
+    directory.mkdir(parents=True, exist_ok=True)
     filename = f"{uuid.uuid4().hex}.{ext}"
-    filepath = os.path.join(directory, filename)
-    temp_path = filepath + ".part"
+    filepath = directory / filename
+    temp_path = directory / f"{filename}.part"
     written = 0
     sample = bytearray()
     try:
@@ -980,12 +1022,11 @@ async def _store_chat_attachment(file: UploadFile) -> tuple[str, str]:
             except zipfile.BadZipFile:
                 raise HTTPException(status_code=400, detail="Invalid Office document")
         os.replace(temp_path, filepath)
-        return f"/static/uploads/chat/{filename}", safe_name
+        return filename, safe_name
     except Exception:
         for candidate in (temp_path, filepath):
             try:
-                if os.path.exists(candidate):
-                    os.remove(candidate)
+                candidate.unlink(missing_ok=True)
             except OSError:
                 pass
         raise
@@ -994,6 +1035,23 @@ async def _store_chat_attachment(file: UploadFile) -> tuple[str, str]:
             await file.close()
         except Exception:
             pass
+
+@router.get("/{message_id}/attachment")
+def get_task_attachment(
+    task_id: UUID,
+    message_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task or not _can_access_task_chat(task, current_user):
+        raise HTTPException(status_code=403, detail="You are not a participant")
+    message = db.query(Message).filter(
+        Message.id == message_id, Message.task_id == task_id
+    ).first()
+    if not message or not message.attachment_url:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return _chat_attachment_response(message)
 
 @router.post("/{message_id}/reactions")
 async def toggle_task_reaction(
@@ -1048,10 +1106,10 @@ async def upload_task_attachment(
         db.refresh(message)
     except Exception:
         db.rollback()
-        stored_path = os.path.join("static/uploads/chat", os.path.basename(attachment_url))
+        stored_path = _resolve_chat_attachment_path(attachment_url)
         try:
-            if os.path.exists(stored_path):
-                os.remove(stored_path)
+            if stored_path is not None:
+                stored_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
@@ -1104,6 +1162,25 @@ async def toggle_project_reaction(
     await _broadcast_project_message(project_id, payload)
     return payload
 
+@project_router.get("/{project_id}/messages/{message_id}/attachment")
+def get_project_attachment(
+    project_id: UUID,
+    message_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    member = db.query(ProjectMember).filter(
+        ProjectMember.project_id == project_id, ProjectMember.user_id == current_user.id
+    ).first()
+    if not member:
+        raise HTTPException(status_code=403, detail="You are not a member")
+    message = db.query(ProjectMessage).filter(
+        ProjectMessage.id == message_id, ProjectMessage.project_id == project_id
+    ).first()
+    if not message or not message.attachment_url:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return _chat_attachment_response(message)
+
 @project_router.post("/{project_id}/messages/{message_id}/attachment", response_model=ProjectMessageOut)
 async def upload_project_attachment(
     project_id: UUID,
@@ -1129,10 +1206,10 @@ async def upload_project_attachment(
         db.refresh(message)
     except Exception:
         db.rollback()
-        stored_path = os.path.join("static/uploads/chat", os.path.basename(attachment_url))
+        stored_path = _resolve_chat_attachment_path(attachment_url)
         try:
-            if os.path.exists(stored_path):
-                os.remove(stored_path)
+            if stored_path is not None:
+                stored_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
