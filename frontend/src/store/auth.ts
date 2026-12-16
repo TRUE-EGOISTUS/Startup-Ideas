@@ -25,7 +25,7 @@ type AuthState = {
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
-  loading: false,
+  loading: true,
   error: null,
   loadMe: async () => {
     set({ loading: true, error: null });

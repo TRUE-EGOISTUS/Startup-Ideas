@@ -74,6 +74,7 @@ export function NotificationsPage() {
         setNotifications((items) => items.map((item) => ({ ...item, is_read: true })));
         setTotalUnread(0);
       }
+      window.dispatchEvent(new Event("notifications:updated"));
       message.success("Все уведомления отмечены прочитанными");
     } catch {
       message.error("Не удалось отметить уведомления прочитанными");
@@ -85,6 +86,9 @@ export function NotificationsPage() {
       await api.delete("/notifications");
       setNotifications([]);
       setTotal(0);
+      setTotalAll(0);
+      setTotalUnread(0);
+      window.dispatchEvent(new Event("notifications:updated"));
       message.success("Уведомления очищены");
     } catch {
       message.error("Не удалось очистить уведомления");
@@ -95,10 +99,16 @@ export function NotificationsPage() {
     try {
       if (!item.is_read) {
         await api.patch(`/notifications/${item.id}/read`);
-        setNotifications((items) => items.map((notification) =>
-          notification.id === item.id ? { ...notification, is_read: true } : notification
-        ));
+        setNotifications((items) => filter === "unread"
+          ? items.filter((notification) => notification.id !== item.id)
+          : items.map((notification) =>
+              notification.id === item.id ? { ...notification, is_read: true } : notification
+            ));
         setTotalUnread((count) => Math.max(0, count - 1));
+        if (filter === "unread") {
+          setTotal((count) => Math.max(0, count - 1));
+        }
+        window.dispatchEvent(new Event("notifications:updated"));
       }
       if (item.link) navigate(item.link);
     } catch {

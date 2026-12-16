@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button, Card, Input, Tag, Typography, message } from "antd";
 import { api, getUserPublic } from "../lib/api";
+import { uploadMessageAttachment } from "../lib/chatAttachments";
 import type { Message, PublicUser, Task } from "../types";
 import { useAuthStore } from "../store/auth";
 import "./TaskChat.css";
@@ -90,6 +91,7 @@ export function TaskChatPage() {
   const [messagesData, setMessagesData] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const pendingAttachmentsRef = useRef(new Map<number, File>());
   const [searchText, setSearchText] = useState("");
   const [taskLoading, setTaskLoading] = useState(true);
   const [messagesLoading, setMessagesLoading] = useState(true);
@@ -309,7 +311,10 @@ export function TaskChatPage() {
           const existingIndex = current.findIndex((item) => item.id === payload.id);
           if (existingIndex >= 0) {
             const next = [...current];
-            next[existingIndex] = { ...next[existingIndex], ...payload, localId: String(payload.id), deliveryStatus: undefined };
+            const deliveryStatus = pendingAttachmentsRef.current.has(payload.id)
+              ? next[existingIndex].deliveryStatus ?? "sending"
+              : undefined;
+            next[existingIndex] = { ...next[existingIndex], ...payload, localId: String(payload.id), deliveryStatus };
             return next;
           }
           // Ищем оптимистичное сообщение по client_id или локальному id
@@ -328,7 +333,8 @@ export function TaskChatPage() {
               item.deliveryStatus === "sending" && item.user_id === payload.user_id && item.text === payload.text
             );
           }
-          const serverMessage = { ...payload, localId: String(payload.id), deliveryStatus: undefined } as ChatMessage;
+          const deliveryStatus = pendingAttachmentsRef.current.has(payload.id) ? "sending" : undefined;
+          const serverMessage = { ...payload, localId: String(payload.id), deliveryStatus } as ChatMessage;
           if (pendingIndex >= 0) {
             const next = [...current];
             next[pendingIndex] = serverMessage;
@@ -483,38 +489,71 @@ export function TaskChatPage() {
     setMessagesData((current) => [...current, optimisticMessage]);
     setText("");
     setSending(true);
+    const fileToUpload = attachmentFile;
+    let createdMessageId: number | null = null;
     try {
       if (websocketConnected && websocketRef.current?.readyState === WebSocket.OPEN && !attachmentFile) {
         await deliverMessage(localId, messageText, replyTo?.messageId);
       } else {
         const { data } = await api.post<Message>(`/tasks/${taskId}/messages/`, { text: messageText, reply_to_id: replyTo?.messageId });
-        let result = data;
-        if (attachmentFile) {
-          const formData = new FormData();
-          formData.append("file", attachmentFile);
-          const attachmentResponse = await api.post<Message>(`/tasks/${taskId}/messages/${data.id}/attachment`, formData);
-          result = attachmentResponse.data;
-        }
-        setMessagesData((current) => current.map((item) => item.localId === localId ? { ...result, localId: String(result.id) } : item));
+        createdMessageId = data.id;
         lastMessageIdRef.current = data.id;
+        setMessagesData((current) => [
+          ...current.filter((item) => item.localId !== localId && item.id !== data.id),
+          { ...data, localId: String(data.id), ...(fileToUpload ? { deliveryStatus: "sending" as const } : {}) }
+        ]);
+        if (fileToUpload) {
+          pendingAttachmentsRef.current.set(data.id, fileToUpload);
+          const result = await uploadMessageAttachment(`/tasks/${taskId}/messages`, data.id, fileToUpload);
+          pendingAttachmentsRef.current.delete(data.id);
+          setMessagesData((current) => [
+            ...current.filter((item) => item.localId !== localId && item.id !== result.id),
+            { ...result, localId: String(result.id) }
+          ]);
+        }
       }
-      setAttachmentFile(null);
+      if (fileToUpload) {
+        setAttachmentFile((current) => current === fileToUpload ? null : current);
+      }
       setReplyTo(null);
     } catch {
-      setMessagesData((current) => current.map((item) => item.localId === localId ? { ...item, deliveryStatus: "error" } : item));
+      setMessagesData((current) => current.map((item) =>
+        item.localId === localId || (createdMessageId !== null && item.id === createdMessageId)
+          ? { ...item, deliveryStatus: "error" }
+          : item
+      ));
     } finally {
       setSending(false);
     }
   };
 
   const retryMessage = (item: ChatMessage) => {
-    // Если сообщение уже было сохранено на сервере (id > 0), не удаляем его — просто показываем ошибку
-    // Это может случиться, когда WS пришёл позже таймаута 10с
     if (item.id > 0) {
-      // Сообщение существует на сервере — просто убираем статус ошибки
-      setMessagesData((current) =>
-        current.map((m) => m.localId === item.localId ? { ...m, deliveryStatus: undefined as undefined } : m)
-      );
+      const pendingFile = pendingAttachmentsRef.current.get(item.id);
+      if (!pendingFile || !taskId) {
+        setMessagesData((current) => current.map((messageItem) =>
+          messageItem.id === item.id ? { ...messageItem, deliveryStatus: undefined } : messageItem
+        ));
+        return;
+      }
+      setMessagesData((current) => current.map((messageItem) =>
+        messageItem.id === item.id ? { ...messageItem, deliveryStatus: "sending" } : messageItem
+      ));
+      void uploadMessageAttachment(`/tasks/${taskId}/messages`, item.id, pendingFile)
+        .then((result) => {
+          pendingAttachmentsRef.current.delete(item.id);
+          setAttachmentFile((current) => current === pendingFile ? null : current);
+          setMessagesData((current) => [
+            ...current.filter((messageItem) => messageItem.id !== result.id && messageItem.localId !== item.localId),
+            { ...result, localId: String(result.id) }
+          ]);
+        })
+        .catch(() => {
+          setMessagesData((current) => current.map((messageItem) =>
+            messageItem.id === item.id ? { ...messageItem, deliveryStatus: "error" } : messageItem
+          ));
+          message.error("Не удалось загрузить вложение");
+        });
       return;
     }
     // Локальное сообщение ещё не сохранено — удаляем и восстанавливаем текст

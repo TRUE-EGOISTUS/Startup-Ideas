@@ -230,7 +230,7 @@ def register(
     db.refresh(new_user)
     return new_user
 
-@router.get("/verify-email")
+@router.post("/verify-email")
 def verify_email(
     token: str,
     response: Response,

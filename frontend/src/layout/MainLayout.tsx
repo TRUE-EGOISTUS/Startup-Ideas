@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Alert, Layout, Menu, Button, Typography, Space, Drawer, Badge, Dropdown, Empty } from "antd";
+import { Alert, Layout, Menu, Button, Typography, Space, Drawer, Badge, Dropdown, Empty, message, Spin } from "antd";
 import {
   HomeOutlined,
   CheckCircleOutlined,
@@ -36,6 +36,7 @@ export function MainLayout() {
   const { dark, toggle } = useThemeStore();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   useEffect(() => {
     loadMe();
@@ -44,9 +45,20 @@ export function MainLayout() {
   useEffect(() => {
     if (!user) {
       setNotifications([]);
+      setUnreadCount(0);
       return;
     }
-    api.get<Notification[]>("/notifications").then(({ data }) => setNotifications(data));
+    const loadNotifications = () => {
+      api.get<Notification[]>("/notifications")
+        .then(({ data }) => setNotifications(data))
+        .catch(() => message.error("Не удалось обновить уведомления"));
+      api.get<{ total: number; unread: number }>("/notifications/counts")
+        .then(({ data }) => setUnreadCount(data.unread))
+        .catch(() => message.error("Не удалось обновить счётчик уведомлений"));
+    };
+    loadNotifications();
+    window.addEventListener("notifications:updated", loadNotifications);
+    return () => window.removeEventListener("notifications:updated", loadNotifications);
   }, [user]);
 
   const markNotificationRead = async (notification: Notification) => {
@@ -55,6 +67,7 @@ export function MainLayout() {
       setNotifications((items) => items.map((item) =>
         item.id === notification.id ? { ...item, is_read: true } : item
       ));
+      setUnreadCount((count) => Math.max(0, count - 1));
     }
     if (notification.link) navigate(notification.link);
   };
@@ -111,7 +124,7 @@ export function MainLayout() {
     
     {/* Добавляем логотип */}
     <Link to="/" className="app-logo-link">
-      <img src="../static/uploads/Junion.svg" alt="Junion Logo" className="app-logo-img" />
+      <img src="/Junion.svg" alt="Junion Logo" className="app-logo-img" />
     </Link>
 
     {/* Текст JUNION можно оставить рядом или убрать, если логотип самодостаточный */}
@@ -139,7 +152,7 @@ export function MainLayout() {
     {user ? (
       <>
         <Dropdown menu={notificationMenu} trigger={["click"]} placement="bottomRight">
-          <Badge count={notifications.filter((notification) => !notification.is_read).length} size="small">
+          <Badge count={unreadCount} size="small">
             <Button type="text" icon={<BellOutlined />} aria-label="Уведомления" />
           </Badge>
         </Dropdown>
@@ -180,7 +193,7 @@ export function MainLayout() {
           {user ? (
             <>
               <Dropdown menu={notificationMenu} trigger={["click"]} placement="bottomRight">
-                <Badge count={notifications.filter((notification) => !notification.is_read).length} size="small">
+                <Badge count={unreadCount} size="small">
                   <Button type="text" icon={<BellOutlined />} aria-label="Уведомления" />
                 </Badge>
               </Dropdown>
@@ -216,7 +229,9 @@ export function MainLayout() {
               description={user.verification_rejection_reason || "Проверьте профиль и дождитесь повторной проверки."}
             />
           )}
-          <Outlet />
+          <Suspense fallback={<div className="app-page-loading"><Spin size="large" /></div>}>
+            <Outlet />
+          </Suspense>
         </div>
       </Content>
     </Layout>
