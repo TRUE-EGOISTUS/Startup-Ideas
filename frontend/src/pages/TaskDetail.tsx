@@ -6,6 +6,12 @@ import { api, getUserPublic } from "../lib/api";
 import { Task, TaskExecution, TaskResponse, PublicUser } from "../types";
 import { useAuthStore } from "../store/auth";
 
+function parseUtcDeadline(value: string): number | null {
+  const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/.test(value) ? value : `${value}Z`;
+  const timestamp = Date.parse(normalized);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
 export function TaskDetailPage() {
   const { taskId } = useParams();
   const navigate = useNavigate();
@@ -14,9 +20,12 @@ export function TaskDetailPage() {
   const [task, setTask] = useState<Task | null>(null);
   const [assignedExecutor, setAssignedExecutor] = useState<PublicUser | null>(null);
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
-  const isCompany = user?.role === "company";
+  const [now, setNow] = useState(() => Date.now());
+  const isCompanyAuthor = user?.role === "company" && task?.author_id === user.id;
   const isSpecialist = user?.role === "specialist";
   const isOpenMode = task?.execution_mode === "open";
+  const deadlineAt = task?.deadline ? parseUtcDeadline(task.deadline) : null;
+  const openSubmissionDeadlinePassed = !!task?.deadline && (deadlineAt === null || deadlineAt <= now);
   const isClassicMode = !task?.execution_mode || task?.execution_mode === "classic";
   const canChat = !!task && !!user &&
     (task.execution_mode === "open" || !!task.assigned_to_id) &&
@@ -28,7 +37,9 @@ export function TaskDetailPage() {
     (task?.status === "open" || task?.status === "ready_for_next");
   const canSubmitClassicSolution = isSpecialist && isClassicMode &&
     task?.assigned_to_id === user?.id && task?.status === "in_progress";
-  const canReviewClassicSolution = isCompany && isClassicMode && task?.status === "awaiting_review";
+  const canSubmitOpenSolution = isSpecialist && isOpenMode &&
+    task?.status === "open" && !openSubmissionDeadlinePassed;
+  const canReviewClassicSolution = isCompanyAuthor && isClassicMode && task?.status === "awaiting_review";
   const hasAssignedExecutor = !!task?.assigned_to_id;
 
   const loadTask = async () => {
@@ -56,6 +67,15 @@ export function TaskDetailPage() {
   }, [taskId]);
 
   useEffect(() => {
+    if (deadlineAt === null) return;
+    const timeout = window.setTimeout(
+      () => setNow(Date.now()),
+      Math.max(0, deadlineAt - Date.now())
+    );
+    return () => window.clearTimeout(timeout);
+  }, [deadlineAt]);
+
+  useEffect(() => {
     if (!task?.assigned_to_id) {
       setAssignedExecutor(null);
       return;
@@ -66,10 +86,10 @@ export function TaskDetailPage() {
   }, [task?.assigned_to_id]);
 
   useEffect(() => {
-    if (isCompany && isOpenMode) {
+    if (isCompanyAuthor && isOpenMode) {
       loadSolutions();
     }
-  }, [isCompany, isOpenMode, taskId]);
+  }, [isCompanyAuthor, isOpenMode, taskId]);
 
   const onRespond = async (values: { message: string }) => {
     if (!taskId) return;
@@ -151,6 +171,29 @@ export function TaskDetailPage() {
     } catch {
       message.error("Не удалось принять решение");
     }
+  };
+
+  const onRejectSolution = async (executionId: number) => {
+    if (!taskId) return;
+    try {
+      await api.put(`/tasks/${taskId}/solutions/${executionId}/reject`);
+      message.success("Решение отклонено");
+      loadSolutions();
+      loadTask();
+    } catch {
+      message.error("Не удалось отклонить решение");
+    }
+  };
+
+  const confirmRejectSolution = (executionId: number) => {
+    Modal.confirm({
+      title: "Отклонить решение?",
+      content: "Решение будет отмечено как отклонённое, а исполнитель получит уведомление.",
+      okText: "Отклонить",
+      okType: "danger",
+      cancelText: "Отмена",
+      onOk: () => onRejectSolution(executionId)
+    });
   };
 
   const onCloseTask = async () => {
@@ -283,7 +326,7 @@ export function TaskDetailPage() {
           )
         }]
       : []),
-    ...(isSpecialist && isOpenMode
+    ...(canSubmitOpenSolution
       ? [{
           key: "open-solution",
           label: "Решение",
@@ -302,7 +345,7 @@ export function TaskDetailPage() {
           )
         }]
       : []),
-    ...(isCompany && isClassicMode
+    ...(isCompanyAuthor && isClassicMode
       ? [{
           key: "responses",
           label: "Отклики",
@@ -358,7 +401,7 @@ export function TaskDetailPage() {
           )
         }]
       : []),
-    ...(isCompany && isClassicMode && (executions.length > 0 || canReviewClassicSolution)
+    ...(isCompanyAuthor && isClassicMode && (executions.length > 0 || canReviewClassicSolution)
       ? [{
           key: "execution",
           label: "Выполнение",
@@ -425,7 +468,7 @@ export function TaskDetailPage() {
           )
         }]
       : []),
-    ...(isCompany && isOpenMode
+    ...(isCompanyAuthor && isOpenMode
       ? [{
           key: "solutions",
           label: "Решения",
@@ -448,6 +491,11 @@ export function TaskDetailPage() {
                         <div>Ревью: {item.rating ?? "-"} | {item.feedback || "-"}</div>
                       )}
                     </div>
+                    {item.status === "pending" && (
+                      <Button danger onClick={() => confirmRejectSolution(item.id)}>
+                        Отклонить
+                      </Button>
+                    )}
                   </List.Item>
                 )}
               />
@@ -467,7 +515,7 @@ export function TaskDetailPage() {
           )
         }]
       : []),
-    ...(isCompany
+    ...(isCompanyAuthor
       ? [{
           key: "danger",
           label: "Закрыть",
@@ -478,7 +526,7 @@ export function TaskDetailPage() {
                 type="warning"
                 showIcon
                 message="Осторожно, необратимое действие"
-                description="Закрытие задачи удаляет её вместе со всеми откликами, решениями и историей выполнения. Восстановить будет невозможно."
+                description="Задача будет закрыта. Её отклики, решения и история выполнения сохранятся."
               />
               <Button danger icon={<DeleteOutlined />} onClick={confirmCloseTask}>
                 Закрыть задачу

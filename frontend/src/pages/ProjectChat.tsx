@@ -2,6 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Card, Input, Select, Tag, Typography, message } from "antd";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../lib/api";
+import { uploadMessageAttachment } from "../lib/chatAttachments";
 import type { Message, Project, ProjectMember } from "../types";
 import { useAuthStore } from "../store/auth";
 import "./TaskChat.css";
@@ -102,6 +103,7 @@ export function ProjectChatPage() {
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [text, setText] = useState("");
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const pendingAttachmentsRef = useRef(new Map<number, File>());
   const [channel, setChannel] = useState("general");
   const channelRef = useRef(channel);
   channelRef.current = channel;
@@ -346,7 +348,10 @@ export function ProjectChatPage() {
           const existingIndex = current.findIndex((item) => item.id === payload.id);
           if (existingIndex >= 0) {
             const next = [...current];
-            next[existingIndex] = { ...next[existingIndex], ...payload, localId: String(payload.id), deliveryStatus: undefined };
+            const deliveryStatus = pendingAttachmentsRef.current.has(payload.id)
+              ? next[existingIndex].deliveryStatus ?? "sending"
+              : undefined;
+            next[existingIndex] = { ...next[existingIndex], ...payload, localId: String(payload.id), deliveryStatus };
             return next;
           }
           // Ищем оптимистичное сообщение по client_id — любой статус доставки (sending или error)
@@ -359,7 +364,8 @@ export function ProjectChatPage() {
               item.deliveryStatus === "sending" && item.user_id === payload.user_id && item.text === payload.text
             );
           }
-          const serverMessage: ProjectChatMessage = { ...payload, localId: String(payload.id), deliveryStatus: undefined };
+          const deliveryStatus = pendingAttachmentsRef.current.has(payload.id) ? "sending" : undefined;
+          const serverMessage: ProjectChatMessage = { ...payload, localId: String(payload.id), deliveryStatus };
           if (pendingIndex >= 0) {
             const next = [...current];
             next[pendingIndex] = serverMessage;
@@ -506,21 +512,35 @@ export function ProjectChatPage() {
     }]);
     setText("");
     setSending(true);
+    const fileToUpload = attachmentFile;
+    let createdMessageId: number | null = null;
     try {
-      if (attachmentFile) {
+      if (fileToUpload) {
         const { data } = await api.post<Message>(`/projects/${projectId}/messages`, { text: messageText, channel });
-        const formData = new FormData();
-        formData.append("file", attachmentFile);
-        const attachmentResponse = await api.post<Message>(`/projects/${projectId}/messages/${data.id}/attachment`, formData);
-        setMessagesData((current) => current.map((item) => item.localId === localId ? { ...attachmentResponse.data, localId: String(data.id) } : item));
-        setAttachmentFile(null);
+        createdMessageId = data.id;
+        bumpLastMessageId(data.id);
+        setMessagesData((current) => [
+          ...current.filter((item) => item.localId !== localId && item.id !== data.id),
+          { ...data, localId: String(data.id), deliveryStatus: "sending" }
+        ]);
+        pendingAttachmentsRef.current.set(data.id, fileToUpload);
+        const result = await uploadMessageAttachment(`/projects/${projectId}/messages`, data.id, fileToUpload);
+        pendingAttachmentsRef.current.delete(data.id);
+        setMessagesData((current) => [
+          ...current.filter((item) => item.localId !== localId && item.id !== result.id),
+          { ...result, localId: String(result.id) }
+        ]);
+        setAttachmentFile((current) => current === fileToUpload ? null : current);
       } else {
         await deliverMessage(localId, messageText);
       }
     } catch {
-      // Помечаем ошибку, чтобы пользователь увидел и мог повторить отправку
       setMessagesData((current) =>
-        current.map((item) => item.localId === localId ? { ...item, deliveryStatus: "error" as DeliveryStatus } : item)
+        current.map((item) =>
+          item.localId === localId || (createdMessageId !== null && item.id === createdMessageId)
+            ? { ...item, deliveryStatus: "error" as DeliveryStatus }
+            : item
+        )
       );
       message.error("Не удалось отправить сообщение");
     } finally {
@@ -547,7 +567,34 @@ export function ProjectChatPage() {
   };
 
   const retryMessage = (item: ProjectChatMessage) => {
-    // Переотправляем сразу, не затирая то, что пользователь уже набрал в поле ввода
+    if (item.id > 0) {
+      const pendingFile = pendingAttachmentsRef.current.get(item.id);
+      if (!pendingFile || !projectId) {
+        setMessagesData((current) => current.map((messageItem) =>
+          messageItem.id === item.id ? { ...messageItem, deliveryStatus: undefined } : messageItem
+        ));
+        return;
+      }
+      setMessagesData((current) => current.map((messageItem) =>
+        messageItem.id === item.id ? { ...messageItem, deliveryStatus: "sending" } : messageItem
+      ));
+      void uploadMessageAttachment(`/projects/${projectId}/messages`, item.id, pendingFile)
+        .then((result) => {
+          pendingAttachmentsRef.current.delete(item.id);
+          setAttachmentFile((current) => current === pendingFile ? null : current);
+          setMessagesData((current) => [
+            ...current.filter((messageItem) => messageItem.id !== result.id && messageItem.localId !== item.localId),
+            { ...result, localId: String(result.id) }
+          ]);
+        })
+        .catch(() => {
+          setMessagesData((current) => current.map((messageItem) =>
+            messageItem.id === item.id ? { ...messageItem, deliveryStatus: "error" } : messageItem
+          ));
+          message.error("Не удалось загрузить вложение");
+        });
+      return;
+    }
     setMessagesData((current) =>
       current.map((messageItem) => messageItem.localId === item.localId
         ? { ...messageItem, deliveryStatus: "sending" }

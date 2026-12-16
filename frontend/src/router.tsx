@@ -1,29 +1,31 @@
+import { lazy } from "react";
 import { createBrowserRouter } from "react-router-dom";
 import { MainLayout } from "./layout/MainLayout";
 import { RequireAdmin, RequireAuth, RequireRole } from "./components/RouteGuards";
-import { HomePage } from "./pages/Home";
-import { LoginPage } from "./pages/Login";
-import { RegisterPage } from "./pages/Register";
-import { VerifyEmailPage } from "./pages/VerifyEmail";
-import { TasksPage } from "./pages/Tasks";
-import { TasksCreatePage } from "./pages/TasksCreate";
-import { TaskDetailPage } from "./pages/TaskDetail";
-import { TaskChatPage } from "./pages/TaskChat";
-import { IdeasPage } from "./pages/Ideas";
-import { IdeasCreatePage } from "./pages/IdeasCreate";
-import { IdeaDetailPage } from "./pages/IdeaDetail";
-import { ProjectsPage } from "./pages/Projects";
-import { ProjectDetailPage } from "./pages/ProjectDetail";
-import { ProjectChatPage } from "./pages/ProjectChat";
-import { ProfilePage } from "./pages/Profile";
-import { ProfileAccountPage } from "./pages/ProfileAccount";
-import { ProfileDetailsPage } from "./pages/ProfileDetails";
-import { ProfileAvatarPage } from "./pages/ProfileAvatar";
-import { ProfilePasswordPage } from "./pages/ProfilePassword";
-import { NotFoundPage } from "./pages/NotFound";
-import { AdminCompanyVerificationsPage } from "./pages/AdminCompanyVerifications";
-import { AcceptModeratorInvitationPage } from "./pages/AcceptModeratorInvitation";
-import { NotificationsPage } from "./pages/Notifications";
+
+const HomePage = lazy(() => import("./pages/Home").then((module) => ({ default: module.HomePage })));
+const LoginPage = lazy(() => import("./pages/Login").then((module) => ({ default: module.LoginPage })));
+const RegisterPage = lazy(() => import("./pages/Register").then((module) => ({ default: module.RegisterPage })));
+const VerifyEmailPage = lazy(() => import("./pages/VerifyEmail").then((module) => ({ default: module.VerifyEmailPage })));
+const TasksPage = lazy(() => import("./pages/Tasks").then((module) => ({ default: module.TasksPage })));
+const TasksCreatePage = lazy(() => import("./pages/TasksCreate").then((module) => ({ default: module.TasksCreatePage })));
+const TaskDetailPage = lazy(() => import("./pages/TaskDetail").then((module) => ({ default: module.TaskDetailPage })));
+const TaskChatPage = lazy(() => import("./pages/TaskChat").then((module) => ({ default: module.TaskChatPage })));
+const IdeasPage = lazy(() => import("./pages/Ideas").then((module) => ({ default: module.IdeasPage })));
+const IdeasCreatePage = lazy(() => import("./pages/IdeasCreate").then((module) => ({ default: module.IdeasCreatePage })));
+const IdeaDetailPage = lazy(() => import("./pages/IdeaDetail").then((module) => ({ default: module.IdeaDetailPage })));
+const ProjectsPage = lazy(() => import("./pages/Projects").then((module) => ({ default: module.ProjectsPage })));
+const ProjectDetailPage = lazy(() => import("./pages/ProjectDetail").then((module) => ({ default: module.ProjectDetailPage })));
+const ProjectChatPage = lazy(() => import("./pages/ProjectChat").then((module) => ({ default: module.ProjectChatPage })));
+const ProfilePage = lazy(() => import("./pages/Profile").then((module) => ({ default: module.ProfilePage })));
+const ProfileAccountPage = lazy(() => import("./pages/ProfileAccount").then((module) => ({ default: module.ProfileAccountPage })));
+const ProfileDetailsPage = lazy(() => import("./pages/ProfileDetails").then((module) => ({ default: module.ProfileDetailsPage })));
+const ProfileAvatarPage = lazy(() => import("./pages/ProfileAvatar").then((module) => ({ default: module.ProfileAvatarPage })));
+const ProfilePasswordPage = lazy(() => import("./pages/ProfilePassword").then((module) => ({ default: module.ProfilePasswordPage })));
+const NotFoundPage = lazy(() => import("./pages/NotFound").then((module) => ({ default: module.NotFoundPage })));
+const AdminCompanyVerificationsPage = lazy(() => import("./pages/AdminCompanyVerifications").then((module) => ({ default: module.AdminCompanyVerificationsPage })));
+const AcceptModeratorInvitationPage = lazy(() => import("./pages/AcceptModeratorInvitation").then((module) => ({ default: module.AcceptModeratorInvitationPage })));
+const NotificationsPage = lazy(() => import("./pages/Notifications").then((module) => ({ default: module.NotificationsPage })));
 
 export const router = createBrowserRouter([
   {
